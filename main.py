@@ -21,10 +21,9 @@ twice and the two outputs are byte-identical.
 Before anything is written, the asset is validated: it must carry
 the PNG signature and stay within the competition's size and
 dimension caps, or the program fails without touching the output
-directory. The copy itself
-is atomic -- the bytes land in a temporary file inside the output
-directory and are renamed into place -- so a partial output can never
-be graded.
+directory. The copy itself is atomic -- the bytes land in a
+temporary file inside the output directory and are renamed into
+place -- so a partial output can never be graded.
 
 Standard library only; no network. Python 3.13 in the sandbox.
 
@@ -59,13 +58,24 @@ def validate_asset(data: bytes) -> str | None:
 
     # The IHDR chunk follows the 8-byte signature: 4-byte length,
     # 4-byte type ("IHDR"), then width and height as big-endian uint32
-    # at bytes 16-20 and 20-24. Reject anything over the competition's
-    # 1024x1024 pixel cap.
+    # at bytes 16-20 and 20-24. A real IHDR is always 13 bytes long,
+    # so a declared length other than 13 means the file is malformed
+    # (or forged) and must not be trusted for the dimension read that
+    # follows. Reject anything over the competition's 1024x1024 pixel
+    # cap, and anything with a zero dimension, which is not an image.
 
     if len(data) < 24 or data[12:16] != b"IHDR":
         return "asset has no PNG IHDR chunk"
 
+    ihdr_length = struct.unpack(">I", data[8:12])[0]
+
+    if ihdr_length != 13:
+        return f"asset IHDR chunk declares length {ihdr_length}, not 13"
+
     width, height = struct.unpack(">II", data[16:24])
+
+    if width == 0 or height == 0:
+        return f"asset has a zero dimension ({width}x{height})"
 
     if width > MAX_ASSET_WIDTH or height > MAX_ASSET_HEIGHT:
         return (
@@ -106,7 +116,14 @@ def main() -> int:
 
     dest_dir = output_dir()
 
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(
+            f"error: could not create output directory {dest_dir}: {exc}",
+            file=sys.stderr,
+        )
+        return 1
 
     dest = dest_dir / ASSET_NAME
 
@@ -128,9 +145,19 @@ def main() -> int:
         return 1
 
     # A copy must be exact; verify before claiming success so a short
-    # write can never pass silently.
+    # write can never pass silently. A failed verification read is
+    # itself an error, not a crash: report it and exit 1.
 
-    if dest.read_bytes() != data:
+    try:
+        copied = dest.read_bytes()
+    except OSError as exc:
+        print(
+            f"error: could not read back copied file {dest}: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+
+    if copied != data:
         print(f"error: copied file differs from asset: {dest}", file=sys.stderr)
         return 1
 
