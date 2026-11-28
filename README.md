@@ -14,7 +14,7 @@ drawn as a one-page newspaper front page.
 
 - **Lead (Europe):** the biggest drone night of the war — Russia says
   it shot down 1,246 Ukrainian drones overnight, a near-record, as
-  Ukraine says it downed 141 of 162 Russian drones. At least 10 people
+  Ukraine says it stopped 141 of 162 Russian drones. At least 10 people
   are killed across Ukraine.
 - **Albania:** thousands march in Tirana on independence day, demanding
   PM Edi Rama quit; stones and petrol bombs meet tear gas and water
