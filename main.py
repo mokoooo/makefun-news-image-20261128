@@ -1,32 +1,12 @@
-#!/usr/bin/env python3
+"""Copy the committed news image to the grader's output directory.
 
-"""Entry program for the make.fun news-image-20261128 competition.
-
-
-The entry is one image summing up the world news of Saturday
-28 November 2026. The image ships in this repository as ``entry.png``
-(it was drawn by a scripted build; see the job notes). This program's
-job is only to place those exact bytes where the grader looks for
-them:
-
-    <output dir>/entry.png
-
-
-The output dir is ``$MAKEFUN_OUTPUT_DIR`` when that variable is set
-(the local-test convention) and ``/output`` otherwise (the sandbox).
-
-Copying a committed asset is deterministic by construction: run it
-twice and the two outputs are byte-identical.
-
-Before anything is written, the asset is validated: it must carry
-the PNG signature and stay within the competition's size and
-dimension caps, or the program fails without touching the output
-directory. The copy itself is atomic -- the bytes land in a
-temporary file inside the output directory and are renamed into
-place -- so a partial output can never be graded.
-
-Standard library only; no network. Python 3.13 in the sandbox.
-
+This entry is one image summing up the world news of Saturday
+28 November 2026. The image itself ships in this repository as
+``entry.png``; this program only places those exact bytes where the
+grader looks for them. Copying a committed asset is deterministic by
+construction: the same input bytes always produce the same output
+bytes, with no network, no randomness, no time dependence and no
+timestamps anywhere in the process.
 """
 
 import os
@@ -34,137 +14,92 @@ import struct
 import sys
 from pathlib import Path
 
-ASSET_NAME = "entry.png"
-DEFAULT_OUTPUT_DIR = "/output"
-OUTPUT_ENV_VAR = "MAKEFUN_OUTPUT_DIR"
-
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-MAX_ASSET_BYTES = 1_048_576  # competition cap: 1 MiB
-MAX_ASSET_WIDTH = 1024  # competition cap: 1024 pixels
-MAX_ASSET_HEIGHT = 1024  # competition cap: 1024 pixels
+MAX_BYTES = 1_048_576
+MAX_DIMENSION = 1024
+ASSET_NAME = "entry.png"
+TEMP_NAME = ".entry.png.tmp"
 
 
-def validate_asset(data: bytes) -> str | None:
-    """Return an error message if the asset is not a gradable PNG."""
+def validate_asset(data):
+    """Check the asset bytes and return its (width, height) in pixels.
 
-    if len(data) > MAX_ASSET_BYTES:
-        return (
-            f"asset is {len(data)} bytes, over the "
-            f"{MAX_ASSET_BYTES}-byte competition cap"
-        )
-
+    Raises ValueError with a plain message when the bytes are not a
+    usable PNG within the competition limits.
+    """
     if not data.startswith(PNG_SIGNATURE):
-        return "asset does not start with the PNG signature"
-
-    # The IHDR chunk follows the 8-byte signature: 4-byte length,
-    # 4-byte type ("IHDR"), then width and height as big-endian uint32
-    # at bytes 16-20 and 20-24. A real IHDR is always 13 bytes long,
-    # so a declared length other than 13 means the file is malformed
-    # (or forged) and must not be trusted for the dimension read that
-    # follows. Reject anything over the competition's 1024x1024 pixel
-    # cap, and anything with a zero dimension, which is not an image.
-
+        raise ValueError("asset is not a PNG file (bad signature)")
+    if len(data) > MAX_BYTES:
+        raise ValueError(
+            "asset is %d bytes, over the 1048576-byte limit" % len(data)
+        )
     if len(data) < 24 or data[12:16] != b"IHDR":
-        return "asset has no PNG IHDR chunk"
-
-    ihdr_length = struct.unpack(">I", data[8:12])[0]
-
+        raise ValueError("asset has no PNG IHDR chunk")
+    (ihdr_length,) = struct.unpack(">I", data[8:12])
     if ihdr_length != 13:
-        return f"asset IHDR chunk declares length {ihdr_length}, not 13"
-
+        raise ValueError(
+            "asset IHDR chunk declares length %d, not 13" % ihdr_length
+        )
     width, height = struct.unpack(">II", data[16:24])
-
     if width == 0 or height == 0:
-        return f"asset has a zero dimension ({width}x{height})"
-
-    if width > MAX_ASSET_WIDTH or height > MAX_ASSET_HEIGHT:
-        return (
-            f"asset is {width}x{height} pixels, over the "
-            f"{MAX_ASSET_WIDTH}x{MAX_ASSET_HEIGHT} competition cap"
+        raise ValueError("asset has a zero dimension (%dx%d)" % (width, height))
+    if width > MAX_DIMENSION or height > MAX_DIMENSION:
+        raise ValueError(
+            "asset is %dx%d pixels, over the 1024x1024 limit"
+            % (width, height)
         )
-
-    return None
-
-
-def asset_path() -> Path:
-    """The committed image, sitting next to this file in the repository root."""
-    return Path(__file__).resolve().parent / ASSET_NAME
+    return width, height
 
 
-def output_dir() -> Path:
-    """Where the grader reads the entry from."""
-
-    override = os.environ.get(OUTPUT_ENV_VAR)
-
-    return Path(override) if override else Path(DEFAULT_OUTPUT_DIR)
+def fail(message):
+    """Print a clean error and exit 1; never an uncaught traceback."""
+    print("error: %s" % message, file=sys.stderr)
+    raise SystemExit(1)
 
 
-def main() -> int:
-    source = asset_path()
-
-    if not source.is_file():
-        print(f"error: asset not found: {source}", file=sys.stderr)
-        return 1
-
-    data = source.read_bytes()
-
-    problem = validate_asset(data)
-
-    if problem is not None:
-        print(f"error: invalid asset {source}: {problem}", file=sys.stderr)
-        return 1
-
-    dest_dir = output_dir()
+def main():
+    script_dir = Path(__file__).resolve().parent
+    asset_path = script_dir / ASSET_NAME
+    try:
+        data = asset_path.read_bytes()
+    except FileNotFoundError:
+        fail("asset %s is missing" % ASSET_NAME)
+    except OSError as exc:
+        fail("cannot read asset %s: %s" % (ASSET_NAME, exc))
 
     try:
-        dest_dir.mkdir(parents=True, exist_ok=True)
+        validate_asset(data)
+    except ValueError as exc:
+        fail(str(exc))
+
+    output_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output")
+    destination = output_dir / ASSET_NAME
+    temp_path = output_dir / TEMP_NAME
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        print(
-            f"error: could not create output directory {dest_dir}: {exc}",
-            file=sys.stderr,
-        )
-        return 1
-
-    dest = dest_dir / ASSET_NAME
-
-    # Write to a temp file in the same directory, then rename, so the
-    # destination only ever appears complete. The temp name is fixed:
-    # no randomness or timestamps anywhere in this program.
-
-    tmp = dest_dir / f".{ASSET_NAME}.tmp"
+        fail("cannot create output directory %s: %s" % (output_dir, exc))
 
     try:
-        tmp.write_bytes(data)
-
-        os.replace(tmp, dest)
-
+        temp_path.write_bytes(data)
+        os.replace(temp_path, destination)
     except OSError as exc:
-        tmp.unlink(missing_ok=True)
-
-        print(f"error: could not write output {dest}: {exc}", file=sys.stderr)
-        return 1
-
-    # A copy must be exact; verify before claiming success so a short
-    # write can never pass silently. A failed verification read is
-    # itself an error, not a crash: report it and exit 1.
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        fail("cannot write %s: %s" % (destination, exc))
 
     try:
-        copied = dest.read_bytes()
+        written = destination.read_bytes()
     except OSError as exc:
-        print(
-            f"error: could not read back copied file {dest}: {exc}",
-            file=sys.stderr,
-        )
-        return 1
+        fail("cannot read back %s: %s" % (destination, exc))
+    if written != data:
+        fail("verification failed: %s differs from the asset" % destination)
 
-    if copied != data:
-        print(f"error: copied file differs from asset: {dest}", file=sys.stderr)
-        return 1
-
-    print(f"wrote {dest} ({dest.stat().st_size} bytes)")
-
+    print("wrote %s (%d bytes)" % (destination, len(data)))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
